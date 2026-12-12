@@ -6,9 +6,28 @@ import DoctorAssignment from '../models/DoctorAssignment.js';
 import { buildSummary, nepalToday, parseAmount, parseDateOnly, round2, treatmentFigures } from '../utils/finance.js';
 
 const AMOUNT_MESSAGE = 'Enter a valid amount above 0 (up to 2 decimals)';
+const BILL_NUMBER_MESSAGE = 'Bill number can only contain letters, numbers, dashes and slashes (max 40 characters)';
 
 // A payment or treatment date may be at most 1 day ahead of Nepal's today
 const latestAllowedDate = () => new Date(nepalToday().getTime() + 24 * 60 * 60 * 1000);
+
+// The bill number is typed by the admin and is optional.
+// Returns { value } (capital letters, or '' when left blank) or { error }.
+const checkBillNumber = (raw) => {
+  const value = String(raw ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+  if (!value) return { value: '' };
+  if (value.length > 40 || !/^[A-Z0-9][A-Z0-9 \/-]*$/.test(value)) return { error: BILL_NUMBER_MESSAGE };
+  return { value };
+};
+
+const billAlreadyUsedMessage = (value) => `Bill number ${value} is already used on another payment`;
+
+// True when MongoDB blocked a save because the bill number is already used by another valid payment
+const isBillNumberDuplicate = (error) =>
+  error?.code === 11000 && Boolean(error.keyPattern?.billNumber || String(error.message || '').includes('billNumber'));
 
 const paidForTreatment = async (treatmentId) => {
   const rows = await PatientPayment.aggregate([
@@ -236,7 +255,7 @@ export const cancelTreatment = async (req, res, next) => {
 // POST /api/payments
 export const createPayment = async (req, res, next) => {
   try {
-    const { treatmentId, amount, paymentDate, method, reference, note, idempotencyKey } = req.body || {};
+    const { treatmentId, amount, paymentDate, method, reference, note, billNumber, idempotencyKey } = req.body || {};
     const errors = {};
     const key = String(idempotencyKey || '').trim().slice(0, 100);
 
@@ -260,6 +279,10 @@ export const createPayment = async (req, res, next) => {
 
     const cleanNote = String(note || '').trim();
     if (cleanNote.length > 300) errors.note = 'Note is too long (max 300 characters)';
+
+    // Bill number: optional, typed by the admin
+    const bill = checkBillNumber(billNumber);
+    if (bill.error) errors.billNumber = bill.error;
 
     if (Object.keys(errors).length) {
       return res.status(400).json({ success: false, message: 'Validation failed', errors });
@@ -296,6 +319,18 @@ export const createPayment = async (req, res, next) => {
       }
     }
 
+    // A bill number can only be used by one valid payment
+    if (bill.value) {
+      const used = await PatientPayment.exists({ billNumber: bill.value, status: 'valid' });
+      if (used) {
+        return res.status(400).json({
+          success: false,
+          message: 'Validation failed',
+          errors: { billNumber: billAlreadyUsedMessage(bill.value) },
+        });
+      }
+    }
+
     try {
       const payment = await PatientPayment.create({
         patient: treatment.patient,
@@ -306,10 +341,19 @@ export const createPayment = async (req, res, next) => {
         reference: cleanReference,
         note: cleanNote,
         createdBy: req.admin._id,
+        ...(bill.value ? { billNumber: bill.value } : {}),
         ...(key ? { idempotencyKey: key } : {}),
       });
       return res.status(201).json({ success: true, message: 'Payment recorded successfully', payment });
     } catch (createError) {
+      // Two payments with the same bill number arrived at the same moment: the database blocked the second one
+      if (isBillNumberDuplicate(createError)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Validation failed',
+          errors: { billNumber: billAlreadyUsedMessage(bill.value) },
+        });
+      }
       // Two identical requests arrived at the same moment: the database blocked the second one
       if (createError?.code === 11000 && key) {
         const existing = await PatientPayment.findOne({ idempotencyKey: key }).lean();
@@ -321,6 +365,68 @@ export const createPayment = async (req, res, next) => {
       }
       throw createError;
     }
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/payments/:id/bill-number   { billNumber }
+// Adds, changes or removes (blank) the bill number of a VALID payment. Nothing else about the payment changes.
+export const updatePaymentBillNumber = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid payment id' });
+    }
+
+    const bill = checkBillNumber(req.body?.billNumber);
+    if (bill.error) {
+      return res.status(400).json({ success: false, message: 'Validation failed', errors: { billNumber: bill.error } });
+    }
+
+    const payment = await PatientPayment.findById(id);
+    if (!payment) return res.status(404).json({ success: false, message: 'Payment not found' });
+    if (payment.status !== 'valid') {
+      return res.status(409).json({
+        success: false,
+        message: 'The bill number of a reversed payment cannot be changed. It stays in the history as it was.',
+      });
+    }
+
+    if (bill.value === (payment.billNumber || '')) {
+      return res.status(200).json({ success: true, message: 'Bill number is unchanged', payment: payment.toObject() });
+    }
+
+    if (bill.value) {
+      const used = await PatientPayment.exists({ billNumber: bill.value, status: 'valid', _id: { $ne: payment._id } });
+      if (used) {
+        return res.status(400).json({
+          success: false,
+          message: 'Validation failed',
+          errors: { billNumber: billAlreadyUsedMessage(bill.value) },
+        });
+      }
+    }
+
+    payment.billNumber = bill.value || undefined;
+    try {
+      await payment.save();
+    } catch (saveError) {
+      if (isBillNumberDuplicate(saveError)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Validation failed',
+          errors: { billNumber: billAlreadyUsedMessage(bill.value) },
+        });
+      }
+      throw saveError;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: bill.value ? 'Bill number saved' : 'Bill number removed',
+      payment: payment.toObject(),
+    });
   } catch (error) {
     next(error);
   }

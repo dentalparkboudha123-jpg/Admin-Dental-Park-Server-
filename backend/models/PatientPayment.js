@@ -12,6 +12,10 @@ const patientPaymentSchema = new mongoose.Schema(
     reference: { type: String, trim: true, maxlength: 100, default: '' },
     note: { type: String, trim: true, maxlength: 300, default: '' },
 
+    // Optional bill number typed by the admin (saved in capital letters).
+    // It is only stored when the admin types one, so older payments simply do not have it.
+    billNumber: { type: String, trim: true, maxlength: 40 },
+
     // A payment is never deleted. A wrong payment is "reversed" and stays in the history.
     status: { type: String, enum: ['valid', 'reversed'], default: 'valid' },
     reversedAt: { type: Date, default: null },
@@ -29,5 +33,16 @@ const patientPaymentSchema = new mongoose.Schema(
 patientPaymentSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 patientPaymentSchema.index({ treatment: 1, status: 1 });
 patientPaymentSchema.index({ paymentDate: -1 });
+
+// Payment list page: newest first (payment date, then creation time, then id) and one patient's payments
+patientPaymentSchema.index({ paymentDate: -1, createdAt: -1, _id: -1 });
+patientPaymentSchema.index({ patient: 1, paymentDate: -1 });
+
+// A bill number can be used by only one VALID payment.
+// Payments without a bill number are ignored by this index, and a reversed payment frees its bill number.
+patientPaymentSchema.index(
+  { billNumber: 1 },
+  { unique: true, partialFilterExpression: { status: 'valid', billNumber: { $gt: '' } } }
+);
 
 export default mongoose.model('PatientPayment', patientPaymentSchema);

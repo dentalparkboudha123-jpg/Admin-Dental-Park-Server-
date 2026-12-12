@@ -6,7 +6,9 @@ import {
   cancelTreatment,
   createPayment,
   reversePayment,
+  updatePaymentBillNumber,
 } from '../controllers/financeController.js';
+import { getPaymentList } from '../controllers/paymentListController.js';
 import protect from '../middleware/authMiddleware.js';
 
 const router = Router();
@@ -18,7 +20,9 @@ router.post('/treatments', protect, createTreatment);
 router.put('/treatments/:id', protect, updateTreatment);
 router.post('/treatments/:id/cancel', protect, cancelTreatment);
 
+router.get('/payments', protect, getPaymentList);
 router.post('/payments', protect, createPayment);
+router.patch('/payments/:id/bill-number', protect, updatePaymentBillNumber);
 router.post('/payments/:id/reverse', protect, reversePayment);
 
 export default router;
