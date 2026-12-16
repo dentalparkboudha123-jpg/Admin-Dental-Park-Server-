@@ -2,6 +2,8 @@ import mongoose from 'mongoose';
 
 export const PATIENT_CATEGORIES = ['Regular', 'Ortho', 'Surgery', 'Prostho'];
 
+export const PATIENT_GENDERS = ['Male', 'Female'];
+
 const patientSchema = new mongoose.Schema(
   {
     registrationDate: { type: Date, required: true, default: Date.now },
@@ -11,6 +13,7 @@ const patientSchema = new mongoose.Schema(
     registrationNumber: { type: String, trim: true, uppercase: true, maxlength: 40, default: '' },
     patientCategory: { type: String, enum: [...PATIENT_CATEGORIES, ''], default: '' },
     age: { type: Number, min: 0, max: 150, default: null }, // optional
+    gender: { type: String, enum: [...PATIENT_GENDERS, ''], default: '' }, // optional
   },
   { timestamps: true } // adds createdAt and updatedAt
 );
