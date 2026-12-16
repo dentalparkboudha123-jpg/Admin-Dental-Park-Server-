@@ -10,6 +10,7 @@ const patientSchema = new mongoose.Schema(
     contactNumber: { type: String, trim: true, maxlength: 20, default: '' },
     registrationNumber: { type: String, trim: true, uppercase: true, maxlength: 40, default: '' },
     patientCategory: { type: String, enum: [...PATIENT_CATEGORIES, ''], default: '' },
+    age: { type: Number, min: 0, max: 150, default: null }, // optional
   },
   { timestamps: true } // adds createdAt and updatedAt
 );
